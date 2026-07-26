@@ -1,6 +1,8 @@
 import streamlit as st
 import yfinance as yf
 import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 # 1. 페이지 설정
 st.set_page_config(page_title="미국주식 종합 분석 대시보드", layout="wide")
@@ -10,7 +12,7 @@ st.title("📈 미국주식 종합 분석 대시보드")
 if "favorites" not in st.session_state:
     st.session_state.favorites = ["AAPL", "MSFT", "NVDA", "TSLA"]
 
-# 2. 사이드바 - 즐겨찾기, 검색 및 거시경제 지표
+# 2. 사이드바 - 즐겨찾기, 검색, 차트 주기 및 거시경제 지표
 st.sidebar.header("⭐ 즐겨찾기 목록")
 cols_fav = st.sidebar.columns(2)
 selected_fav = None
@@ -36,7 +38,17 @@ if col_del.button("❌ 즐겨찾기 삭제"):
         st.session_state.favorites.remove(ticker_symbol)
         st.rerun()
 
+# 차트 조회 기간 및 봉 주기 선택 (일봉/주봉/월봉)
 period_choice = st.sidebar.selectbox("차트 조회 기간", ["6m", "1y", "2y", "5y"], index=1)
+timeframe = st.sidebar.selectbox("차트 주기 (봉)", ["일봉 (Daily)", "주봉 (Weekly)", "월봉 (Monthly)"], index=0)
+
+# timeframe 매핑
+interval_map = {
+    "일봉 (Daily)": "1d",
+    "주봉 (Weekly)": "1wk",
+    "월봉 (Monthly)": "1mo"
+}
+selected_interval = interval_map[timeframe]
 
 # --- [사이드바 하단: 거시경제(Macro) 지표] ---
 st.sidebar.markdown("---")
@@ -70,9 +82,9 @@ try:
 
     st.markdown("---")
 
-    # --- [섹션 2] 주가 + 스토캐스틱 + 거래량 연속 차트 ---
-    st.subheader("📉 기술적 분석 (주가 / 스토캐스틱 / 거래량)")
-    hist = ticker.history(period=period_choice)
+    # --- [섹션 2] 기술적 분석 차트 (일봉/주봉/월봉 반영) ---
+    st.subheader(f"📉 기술적 분석 차트 [{timeframe}] (주가 / 스토캐스틱 / 거래량)")
+    hist = ticker.history(period=period_choice, interval=selected_interval)
     
     if not hist.empty:
         # 이동평균선
@@ -89,14 +101,14 @@ try:
         hist['Stoch_%D'] = hist['Stoch_%K'].rolling(window=t).mean()
 
         # 1. 주가 & 이동평균선 차트
-        st.markdown("**1️⃣ 주가 & 이동평균선 (20/60/120일)**")
+        st.markdown(f"**1️⃣ 주가 & 이동평균선 ({timeframe})**")
         st.line_chart(hist[['Close', 'MA20', 'MA60', 'MA120']])
         
-        # 2. 스토캐스틱 차트 (바로 아래 배치)
+        # 2. 스토캐스틱 차트
         st.markdown("**2️⃣ 스토캐스틱 (Stochastic Oscillator)**")
         st.line_chart(hist[['Stoch_%K', 'Stoch_%D']].dropna())
         
-        # 3. 거래량 차트 (바로 아래 배치)
+        # 3. 거래량 차트
         st.markdown("**3️⃣ 거래량 (Volume)**")
         st.bar_chart(hist['Volume'])
     else:
@@ -104,24 +116,72 @@ try:
 
     st.markdown("---")
 
-    # --- [섹션 3] 과거 PER / PBR 변동 추이 ---
-    st.subheader("📉 과거 PER / PBR 변동 추이")
+    # --- [섹션 3] 주가 & PER / PBR / PSR 이중 축 복합 차트 및 고점 분석 ---
+    st.subheader("📉 주가 vs PER / PBR / PSR 매칭 추이 및 고점 분석")
+    
     eps = info.get('trailingEps')
     book_value = info.get('bookValue')
+    shares_outstanding = info.get('sharesOutstanding')
+    total_revenue = info.get('totalRevenue')
+    sps = (total_revenue / shares_outstanding) if total_revenue and shares_outstanding else None
     
-    if eps and book_value and eps > 0 and book_value > 0 and not hist.empty:
-        hist['Historical PER'] = hist['Close'] / eps
-        hist['Historical PBR'] = hist['Close'] / book_value
+    if eps and book_value and sps and eps > 0 and book_value > 0 and sps > 0 and not hist.empty:
+        hist['PER'] = hist['Close'] / eps
+        hist['PBR'] = hist['Close'] / book_value
+        hist['PSR'] = hist['Close'] / sps
         
-        tab_per, tab_pbr = st.tabs(["PER 추이 차트", "PBR 추이 차트"])
+        tab_per, tab_pbr, tab_psr = st.tabs(["주가 & PER 매칭", "주가 & PBR 매칭", "주가 & PSR 매칭"])
+        
+        # 이중 축 그래프 그리기 함수
+        def create_dual_axis_chart(df, indicator_col, indicator_name):
+            fig = make_subplots(specs=[[{"secondary_y": True}]])
+            # 주가 (좌측 축)
+            fig.add_trace(
+                go.Scatter(x=df.index, y=df['Close'], name="주가 ($)", line=dict(color='blue', width=2)),
+                secondary_y=False
+            )
+            # 밸류에이션 지표 (우측 축)
+            fig.add_trace(
+                go.Scatter(x=df.index, y=df[indicator_col], name=f"{indicator_name}", line=dict(color='orange', width=2, dash='dot')),
+                secondary_y=True
+            )
+            fig.update_layout(title_text=f"주가 vs {indicator_name} 변동 추이", hovermode="x unified")
+            fig.update_yaxes(title_text="주가 ($)", secondary_y=False)
+            fig.update_yaxes(title_text=f"{indicator_name}", secondary_y=True)
+            return fig
+
         with tab_per:
-            st.line_chart(hist['Historical PER'])
-            st.caption("* 최근 trailing EPS 기준 주가 흐름 기반 PER 추이입니다.")
+            st.plotly_chart(create_dual_axis_chart(hist, 'PER', 'PER'), use_container_width=True)
         with tab_pbr:
-            st.line_chart(hist['Historical PBR'])
-            st.caption("* 최근 Book Value 기준 주가 흐름 기반 PBR 추이입니다.")
+            st.plotly_chart(create_dual_axis_chart(hist, 'PBR', 'PBR'), use_container_width=True)
+        with tab_psr:
+            st.plotly_chart(create_dual_axis_chart(hist, 'PSR', 'PSR'), use_container_width=True)
+
+        # --- 최근 10개 주가 고점 시점에서의 밸류에이션 지표 표 ---
+        st.markdown("📋 **최근 주가 고점 TOP 10 시점에서의 밸류에이션 지표 (PER / PBR / PSR)**")
+        
+        # 주가 기준 상위 10개 날짜 추출
+        top10_highs = hist.sort_values(by='Close', ascending=False).head(10).sort_index(ascending=False)
+        
+        top10_df = pd.DataFrame({
+            '날짜': top10_highs.index.strftime('%Y-%m-%d'),
+            '고점 주가 ($)': top10_highs['Close'],
+            '당시 PER': top10_highs['PER'],
+            '당시 PBR': top10_highs['PBR'],
+            '당시 PSR': top10_highs['PSR']
+        })
+        
+        st.dataframe(
+            top10_df.style.format({
+                '고점 주가 ($)': '${:.2f}',
+                '당시 PER': '{:.2f}',
+                '당시 PBR': '{:.2f}',
+                '당시 PSR': '{:.2f}'
+            }),
+            use_container_width=True
+        )
     else:
-        st.info("과거 PER/PBR 데이터를 계산하기 위한 지표(EPS/BPS) 정보가 부족합니다.")
+        st.info("과거 PER/PBR/PSR 데이터를 계산하기 위한 지표(EPS/BPS/SPS) 정보가 부족합니다.")
 
     st.markdown("---")
 
@@ -149,17 +209,12 @@ try:
             if capex_col:
                 res_df['CAPEX ($B)'] = df_cf[capex_col[0]].abs() / 1e9
             
-            # 날짜 오름차순 정렬
             res_df = res_df.sort_index()
-            
-            # 증감률(%) 계산 (YoY 또는 QoQ)
             res_df['매출액 증감률 (%)'] = res_df['매출액 ($B)'].pct_change() * 100
             res_df['영업이익 증감률 (%)'] = res_df['영업이익 ($B)'].pct_change() * 100
             
-            # 차트 표시
             st.bar_chart(res_df[['매출액 ($B)', '영업이익 ($B)']])
             
-            # 상세 표 표시 (수치 및 증감률)
             st.markdown("📋 **상세 실적 및 증감률 표 (단위: $1B = 10억 달러)**")
             
             formatted_df = res_df.copy()
