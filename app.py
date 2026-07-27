@@ -1,253 +1,383 @@
 import streamlit as st
 import yfinance as yf
 import pandas as pd
+import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+from datetime import datetime, timedelta
 
-# 1. 페이지 설정
-st.set_page_config(page_title="미국주식 종합 분석 대시보드", layout="wide")
-st.title("📈 미국주식 종합 분석 대시보드")
+# 페이지 설정
+st.set_page_config(
+    page_title="MyStock - 주식 & 거시경제 대시보드",
+    page_icon="📈",
+    layout="wide"
+)
 
-# --- [즐겨찾기 세션 상태 초기화] ---
-if "favorites" not in st.session_state:
-    st.session_state.favorites = ["AAPL", "MSFT", "NVDA", "TSLA"]
+# 커스텀 스타일링
+st.markdown("""
+<style>
+    .main-header {
+        font-size: 2.2rem;
+        font-weight: 700;
+        color: #1E293B;
+        margin-bottom: 0.5rem;
+    }
+    .sub-header {
+        font-size: 1rem;
+        color: #64748B;
+        margin-bottom: 2rem;
+    }
+    .metric-card {
+        background-color: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-radius: 10px;
+        padding: 15px;
+    }
+</style>
+""", unsafe_allow_html=True)
 
-# 2. 사이드바 - 즐겨찾기, 검색, 차트 주기 및 거시경제 지표
-st.sidebar.header("⭐ 즐겨찾기 목록")
-cols_fav = st.sidebar.columns(2)
-selected_fav = None
-for i, fav_ticker in enumerate(st.session_state.favorites):
-    col = cols_fav[i % 2]
-    if col.button(fav_ticker, key=f"btn_{fav_ticker}"):
-        selected_fav = fav_ticker
+st.markdown('<div class="main-header">📈 MyStock 통합 분석 대시보드</div>', unsafe_allow_html=True)
+st.markdown('<div class="sub-header">개별 종목 기술적 분석, 거시경제 지표 및 고점 종목 밸류에이션 / 실적발표 모니터링</div>', unsafe_allow_html=True)
 
-st.sidebar.markdown("---")
-st.sidebar.header("🔍 검색 설정")
+# ---------------------------------------------------------
+# 데이터 캐싱 함수
+# ---------------------------------------------------------
+@st.cache_data(ttl=3600)
+def get_stock_data(ticker, period, interval):
+    """주식 가격 데이터 가져오기"""
+    try:
+        data = yf.Ticker(ticker).history(period=period, interval=interval)
+        if data.empty:
+            return None
+        return data
+    except Exception:
+        return None
 
-default_ticker = selected_fav if selected_fav else "AAPL"
-ticker_symbol = st.sidebar.text_input("미국주식 티커 입력", default_ticker).upper()
+@st.cache_data(ttl=3600)
+def get_macro_data(period='2y'):
+    """거시경제 지표 데이터 가져오기 (S&P 500 포함)"""
+    tickers = {
+        'S&P 500': '^GSPC',
+        '미국 10년물 국채금리': '^TNX',
+        '원/달러 환율': 'KRW=X',
+        'WTI 원유': 'CL=F',
+        '금 선물': 'GC=F',
+        'VIX 변동성지수': '^VIX'
+    }
+    df_dict = {}
+    for name, symbol in tickers.items():
+        try:
+            hist = yf.Ticker(symbol).history(period=period, interval='1d')
+            if not hist.empty:
+                df_dict[name] = hist['Close']
+        except Exception:
+            pass
+    df = pd.DataFrame(df_dict).dropna(how='all').ffill()
+    return df
 
-col_add, col_del = st.sidebar.columns(2)
-if col_add.button("⭐ 즐겨찾기 추가"):
-    if ticker_symbol not in st.session_state.favorites:
-        st.session_state.favorites.append(ticker_symbol)
-        st.rerun()
+@st.cache_data(ttl=3600)
+def get_earnings_dates(ticker):
+    """종목의 최근 및 향후 실적발표 시점 가져오기"""
+    try:
+        t = yf.Ticker(ticker)
+        dates = t.earnings_dates
+        if dates is not None and not dates.empty:
+            # 타임존 제거 및 리스트 변환
+            dates_list = dates.index.tz_localize(None).to_pydatetime()
+            return dates_list
+    except Exception:
+        pass
+    return []
 
-if col_del.button("❌ 즐겨찾기 삭제"):
-    if ticker_symbol in st.session_state.favorites:
-        st.session_state.favorites.remove(ticker_symbol)
-        st.rerun()
-
-# 차트 조회 기간 및 봉 주기 선택 (일봉/주봉/월봉)
-period_choice = st.sidebar.selectbox("차트 조회 기간", ["6m", "1y", "2y", "5y"], index=1)
-timeframe = st.sidebar.selectbox("차트 주기 (봉)", ["일봉 (Daily)", "주봉 (Weekly)", "월봉 (Monthly)"], index=0)
-
-# timeframe 매핑
-interval_map = {
-    "일봉 (Daily)": "1d",
-    "주봉 (Weekly)": "1wk",
-    "월봉 (Monthly)": "1mo"
+# TOP 10 관심 종목 리스트 (주가 고점 근처 대표 종목)
+TOP10_TICKERS = {
+    "엔비디아 (NVDA)": "NVDA",
+    "애플 (AAPL)": "AAPL",
+    "마이크로소프트 (MSFT)": "MSFT",
+    "아마존 (AMZN)": "AMZN",
+    "알파벳 (GOOGL)": "GOOGL",
+    "메타 (META)": "META",
+    "브로드컴 (AVGO)": "AVGO",
+    "일라이릴리 (LLY)": "LLY",
+    "테슬라 (TSLA)": "TSLA",
+    "코스트코 (COST)": "COST"
 }
-selected_interval = interval_map[timeframe]
 
-# --- [사이드바 하단: 거시경제(Macro) 지표] ---
-st.sidebar.markdown("---")
-st.sidebar.header("🌐 거시경제 지표 (Macro)")
-try:
-    usdkrw = yf.Ticker("KRW=X").history(period="1d")['Close'].iloc[-1]
-    tnx = yf.Ticker("^TNX").history(period="1d")['Close'].iloc[-1] # 미국 10년물 국채 금리
+# ---------------------------------------------------------
+# 탭 구성
+# ---------------------------------------------------------
+tab1, tab2, tab3 = st.tabs([
+    "📊 1. 기본 차트 (일봉/주봉/월봉)", 
+    "🌐 2. 거시경제 상세 차트 (S&P 500 포함)", 
+    "🏆 3. 최근 고점 TOP 10 밸류에이션 & 실적발표"
+])
+
+# =========================================================
+# TAB 1: 기본 차트 (일/주/월 선택 기능 반영)
+# =========================================================
+with tab1:
+    st.subheader("📌 개별 종목 주가 차트")
     
-    st.sidebar.metric("원/달러 환율", f"₩{usdkrw:,.1f}")
-    st.sidebar.metric("미국 국채 10년물 금리", f"{tnx:.2f}%")
-except:
-    st.sidebar.info("Macro 지표를 불러오는 중...")
-
-ticker = yf.Ticker(ticker_symbol)
-
-try:
-    info = ticker.info
+    col_input1, col_input2, col_input3 = st.columns([2, 1, 1])
     
-    # --- [섹션 1] 기업 기본 정보 및 현재 지표 ---
-    st.subheader(f"📌 {info.get('shortName', ticker_symbol)} ({ticker_symbol}) 주요 지표")
+    with col_input1:
+        symbol = st.text_input("티커(Ticker) 입력", value="NVDA", help="예: NVDA, AAPL, TSLA, 005930.KS(삼성전자)").upper()
     
-    col1, col2, col3, col4 = st.columns(4)
-    pe_ratio = info.get('trailingPE', 'N/A')
-    pb_ratio = info.get('priceToBook', 'N/A')
-    ps_ratio = info.get('priceToSalesTrailing12Months', 'N/A')
-    
-    col1.metric("현재 주가", f"${info.get('currentPrice', 'N/A')}")
-    col2.metric("PER (주가수익비율)", f"{pe_ratio:.2f}" if isinstance(pe_ratio, (int, float)) else pe_ratio)
-    col3.metric("PBR (주가지산비율)", f"{pb_ratio:.2f}" if isinstance(pb_ratio, (int, float)) else pb_ratio)
-    col4.metric("PSR (주가매출비율)", f"{ps_ratio:.2f}" if isinstance(ps_ratio, (int, float)) else ps_ratio)
-
-    st.markdown("---")
-
-    # --- [섹션 2] 기술적 분석 차트 (일봉/주봉/월봉 반영) ---
-    st.subheader(f"📉 기술적 분석 차트 [{timeframe}] (주가 / 스토캐스틱 / 거래량)")
-    hist = ticker.history(period=period_choice, interval=selected_interval)
-    
-    if not hist.empty:
-        # 이동평균선
-        hist['MA20'] = hist['Close'].rolling(window=20).mean()
-        hist['MA60'] = hist['Close'].rolling(window=60).mean()
-        hist['MA120'] = hist['Close'].rolling(window=120).mean()
-        
-        # 스토캐스틱
-        n, m, t = 14, 3, 3
-        low_min = hist['Low'].rolling(window=n).min()
-        high_max = hist['High'].rolling(window=n).max()
-        fast_k = 100 * ((hist['Close'] - low_min) / (high_max - low_min))
-        hist['Stoch_%K'] = fast_k.rolling(window=m).mean()
-        hist['Stoch_%D'] = hist['Stoch_%K'].rolling(window=t).mean()
-
-        # 1. 주가 & 이동평균선 차트
-        st.markdown(f"**1️⃣ 주가 & 이동평균선 ({timeframe})**")
-        st.line_chart(hist[['Close', 'MA20', 'MA60', 'MA120']])
-        
-        # 2. 스토캐스틱 차트
-        st.markdown("**2️⃣ 스토캐스틱 (Stochastic Oscillator)**")
-        st.line_chart(hist[['Stoch_%K', 'Stoch_%D']].dropna())
-        
-        # 3. 거래량 차트
-        st.markdown("**3️⃣ 거래량 (Volume)**")
-        st.bar_chart(hist['Volume'])
-    else:
-        st.warning("주가 데이터를 불러올 수 없습니다.")
-
-    st.markdown("---")
-
-    # --- [섹션 3] 주가 & PER / PBR / PSR 이중 축 복합 차트 및 고점 분석 ---
-    st.subheader("📉 주가 vs PER / PBR / PSR 매칭 추이 및 고점 분석")
-    
-    eps = info.get('trailingEps')
-    book_value = info.get('bookValue')
-    shares_outstanding = info.get('sharesOutstanding')
-    total_revenue = info.get('totalRevenue')
-    sps = (total_revenue / shares_outstanding) if total_revenue and shares_outstanding else None
-    
-    if eps and book_value and sps and eps > 0 and book_value > 0 and sps > 0 and not hist.empty:
-        hist['PER'] = hist['Close'] / eps
-        hist['PBR'] = hist['Close'] / book_value
-        hist['PSR'] = hist['Close'] / sps
-        
-        tab_per, tab_pbr, tab_psr = st.tabs(["주가 & PER 매칭", "주가 & PBR 매칭", "주가 & PSR 매칭"])
-        
-        # 이중 축 그래프 그리기 함수
-        def create_dual_axis_chart(df, indicator_col, indicator_name):
-            fig = make_subplots(specs=[[{"secondary_y": True}]])
-            # 주가 (좌측 축)
-            fig.add_trace(
-                go.Scatter(x=df.index, y=df['Close'], name="주가 ($)", line=dict(color='blue', width=2)),
-                secondary_y=False
-            )
-            # 밸류에이션 지표 (우측 축)
-            fig.add_trace(
-                go.Scatter(x=df.index, y=df[indicator_col], name=f"{indicator_name}", line=dict(color='orange', width=2, dash='dot')),
-                secondary_y=True
-            )
-            fig.update_layout(title_text=f"주가 vs {indicator_name} 변동 추이", hovermode="x unified")
-            fig.update_yaxes(title_text="주가 ($)", secondary_y=False)
-            fig.update_yaxes(title_text=f"{indicator_name}", secondary_y=True)
-            return fig
-
-        with tab_per:
-            st.plotly_chart(create_dual_axis_chart(hist, 'PER', 'PER'), use_container_width=True)
-        with tab_pbr:
-            st.plotly_chart(create_dual_axis_chart(hist, 'PBR', 'PBR'), use_container_width=True)
-        with tab_psr:
-            st.plotly_chart(create_dual_axis_chart(hist, 'PSR', 'PSR'), use_container_width=True)
-
-        # --- 최근 10개 주가 고점 시점에서의 밸류에이션 지표 표 ---
-        st.markdown("📋 **최근 주가 고점 TOP 10 시점에서의 밸류에이션 지표 (PER / PBR / PSR)**")
-        
-        # 주가 기준 상위 10개 날짜 추출
-        top10_highs = hist.sort_values(by='Close', ascending=False).head(10).sort_index(ascending=False)
-        
-        top10_df = pd.DataFrame({
-            '날짜': top10_highs.index.strftime('%Y-%m-%d'),
-            '고점 주가 ($)': top10_highs['Close'],
-            '당시 PER': top10_highs['PER'],
-            '당시 PBR': top10_highs['PBR'],
-            '당시 PSR': top10_highs['PSR']
-        })
-        
-        st.dataframe(
-            top10_df.style.format({
-                '고점 주가 ($)': '${:.2f}',
-                '당시 PER': '{:.2f}',
-                '당시 PBR': '{:.2f}',
-                '당시 PSR': '{:.2f}'
-            }),
-            use_container_width=True
+    with col_input2:
+        # [반영사항 1] 일봉 / 주봉 / 월봉 선택 옵션
+        timeframe = st.selectbox(
+            "주기 선택 (봉 차트)", 
+            options=["일봉 (Daily)", "주봉 (Weekly)", "월봉 (Monthly)"],
+            index=0
         )
-    else:
-        st.info("과거 PER/PBR/PSR 데이터를 계산하기 위한 지표(EPS/BPS/SPS) 정보가 부족합니다.")
-
-    st.markdown("---")
-
-    # --- [섹션 4] 실적 추이 (매출, 영업이익, CAPEX + 증감률 표) ---
-    st.subheader("📊 상세 실적 분석 (매출 / 영업이익 / CAPEX)")
-    freq = st.radio("실적 주기 선택", ["연간 (Annual)", "분기별 (Quarterly)"], horizontal=True)
     
-    financials = ticker.financials if freq == "연간 (Annual)" else ticker.quarterly_financials
-    cashflow = ticker.cashflow if freq == "연간 (Annual)" else ticker.quarterly_cashflow
+    with col_input3:
+        # 주기에 따른 조회 기간 매핑
+        period_options = {
+            "일봉 (Daily)": ["3mo", "6mo", "1y", "2y", "5y"],
+            "주봉 (Weekly)": ["1y", "2y", "5y", "10y", "max"],
+            "월봉 (Monthly)": ["2y", "5y", "10y", "max"]
+        }
+        selected_period = st.selectbox("조회 기간", options=period_options[timeframe], index=2)
+    
+    # yfinance 인터벌 매핑
+    interval_map = {
+        "일봉 (Daily)": "1d",
+        "주봉 (Weekly)": "1wk",
+        "월봉 (Monthly)": "1mo"
+    }
+    
+    df_stock = get_stock_data(symbol, selected_period, interval_map[timeframe])
+    
+    if df_stock is not None and not df_stock.empty:
+        # 이동평균선 계산
+        df_stock['MA20'] = df_stock['Close'].rolling(window=20).mean()
+        df_stock['MA60'] = df_stock['Close'].rolling(window=60).mean()
         
-    if not financials.empty and not cashflow.empty:
-        df_fin = financials.T
-        df_cf = cashflow.T
+        # Plotly 서브플롯 (캔들스틱 + 거래량)
+        fig = make_subplots(
+            rows=2, cols=1, 
+            shared_xaxes=True, 
+            vertical_spacing=0.05, 
+            row_heights=[0.75, 0.25],
+            subplot_titles=(f"{symbol} {timeframe} 주가 추이", "거래량")
+        )
         
-        revenue_col = [c for c in df_fin.columns if 'Total Revenue' in c or 'Revenue' in c]
-        op_col = [c for c in df_fin.columns if 'Operating Income' in c]
-        capex_col = [c for c in df_cf.columns if 'Capital Expenditure' in c or 'Capital Expenditures' in c]
+        # 캔들스틱 차트
+        fig.add_trace(go.Candlestick(
+            x=df_stock.index,
+            open=df_stock['Open'],
+            high=df_stock['High'],
+            low=df_stock['Low'],
+            close=df_stock['Close'],
+            name="OHLC"
+        ), row=1, col=1)
         
-        if revenue_col and op_col:
-            res_df = pd.DataFrame({
-                '매출액 ($B)': df_fin[revenue_col[0]] / 1e9,
-                '영업이익 ($B)': df_fin[op_col[0]] / 1e9
-            })
+        # 이동평균선
+        fig.add_trace(go.Scatter(x=df_stock.index, y=df_stock['MA20'], mode='lines', name='20선', line=dict(color='orange', width=1.5)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=df_stock.index, y=df_stock['MA60'], mode='lines', name='60선', line=dict(color='purple', width=1.5)), row=1, col=1)
+        
+        # 거래량 차트
+        colors = ['red' if row['Open'] - row['Close'] >= 0 else 'green' for _, row in df_stock.iterrows()]
+        fig.add_trace(go.Bar(
+            x=df_stock.index,
+            y=df_stock['Volume'],
+            name="Volume",
+            marker_color=colors,
+            showlegend=False
+        ), row=2, col=1)
+        
+        fig.update_layout(
+            height=580,
+            xaxis_rangeslider_visible=False,
+            margin=dict(l=20, r=20, t=40, b=20),
+            hovermode="x unified"
+        )
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.error(f"'{symbol}' 종목 데이터를 불러올 수 없습니다. 티커명을 확인해 주세요.")
+
+# =========================================================
+# TAB 2: 거시경제 상세 차트 (S&P 500 그래프 추가 반영)
+# =========================================================
+with tab2:
+    st.subheader("🌐 주요 거시경제 지표 & S&P 500 비교 분석")
+    st.info("💡 **S&P 500** 지수와 주요 거시경제 지표(국채금리, 환율, 원유, 금, VIX)를 통합 또는 개별 비교 분석합니다.")
+    
+    macro_period = st.select_slider(
+        "거시경제 데이터 기간 선택",
+        options=["6mo", "1y", "2y", "5y", "10y"],
+        value="2y"
+    )
+    
+    df_macro = get_macro_data(period=macro_period)
+    
+    if not df_macro.empty:
+        col_m1, col_m2 = st.columns([1, 2])
+        
+        with col_m1:
+            chart_type = st.radio("차트 모드 선택", ["상대 수익률 추이 (기준점=100)", "지표별 이중 축 비교"])
             
-            if capex_col:
-                res_df['CAPEX ($B)'] = df_cf[capex_col[0]].abs() / 1e9
-            
-            res_df = res_df.sort_index()
-            res_df['매출액 증감률 (%)'] = res_df['매출액 ($B)'].pct_change() * 100
-            res_df['영업이익 증감률 (%)'] = res_df['영업이익 ($B)'].pct_change() * 100
-            
-            st.bar_chart(res_df[['매출액 ($B)', '영업이익 ($B)']])
-            
-            st.markdown("📋 **상세 실적 및 증감률 표 (단위: $1B = 10억 달러)**")
-            
-            formatted_df = res_df.copy()
-            st.dataframe(
-                formatted_df.style.format({
-                    '매출액 ($B)': '${:.2f}B',
-                    '영업이익 ($B)': '${:.2f}B',
-                    'CAPEX ($B)': '${:.2f}B',
-                    '매출액 증감률 (%)': '{:+.2f}%',
-                    '영업이익 증감률 (%)': '{:+.2f}%'
-                }),
-                use_container_width=True
+            selected_indicators = st.multiselect(
+                "비교할 지표 선택",
+                options=list(df_macro.columns),
+                default=["S&P 500", "미국 10년물 국채금리", "원/달러 환율"]
             )
-        else:
-            st.warning("상세 손익계산서 항목을 불러올 수 없습니다.")
-    else:
-        st.info("제공되는 재무제표 데이터가 없습니다.")
-
-    st.markdown("---")
-
-    # --- [섹션 5] Macro 상세 차트 (환율 & 미국 채권 금리) ---
-    st.subheader("🌐 거시경제(Macro) 상세 차트")
-    tab_m1, tab_m2 = st.tabs(["원/달러 환율 추이", "미국 10년물 국채 금리 추이"])
-    
-    with tab_m1:
-        krw_hist = yf.Ticker("KRW=X").history(period="1y")['Close']
-        st.line_chart(krw_hist)
-        st.caption("* 최근 1년 원/달러(USD/KRW) 환율 추이")
         
-    with tab_m2:
-        tnx_hist = yf.Ticker("^TNX").history(period="1y")['Close']
-        st.line_chart(tnx_hist)
-        st.caption("* 최근 1년 미국 10년물 국채 금리(%) 추이")
+        with col_m2:
+            if selected_indicators:
+                fig_macro = go.Figure()
+                
+                if chart_type == "상대 수익률 추이 (기준점=100)":
+                    # 첫 번째 유효값을 100으로 정규화
+                    for col in selected_indicators:
+                        norm_series = (df_macro[col] / df_macro[col].iloc[0]) * 100
+                        # S&P 500 강조 표시
+                        width = 3 if col == "S&P 500" else 1.5
+                        fig_macro.add_trace(go.Scatter(
+                            x=df_macro.index, 
+                            y=norm_series, 
+                            mode='lines', 
+                            name=col,
+                            line=dict(width=width)
+                        ))
+                    fig_macro.update_layout(
+                        title="지표별 상대 변동 추이 (시작일 = 100)",
+                        yaxis_title="정규화 지수",
+                        height=500,
+                        hovermode="x unified"
+                    )
+                else:
+                    # 이중 축 차트 (S&P 500 vs 선택 지표 1개)
+                    primary_target = "S&P 500"
+                    secondary_target = [c for c in selected_indicators if c != primary_target]
+                    
+                    fig_macro = make_subplots(specs=[[{"secondary_y": True}]])
+                    
+                    # 좌측 축: S&P 500
+                    fig_macro.add_trace(
+                        go.Scatter(x=df_macro.index, y=df_macro[primary_target], name=primary_target, line=dict(color='blue', width=2.5)),
+                        secondary_y=False
+                    )
+                    
+                    # 우측 축: 나머지 지표들
+                    colors = ['red', 'green', 'orange', 'purple', 'brown']
+                    for idx, sec in enumerate(secondary_target):
+                        fig_macro.add_trace(
+                            go.Scatter(x=df_macro.index, y=df_macro[sec], name=sec, line=dict(color=colors[idx % len(colors)], dash='dash')),
+                            secondary_y=True
+                        )
+                    
+                    fig_macro.update_layout(
+                        title=f"S&P 500 (좌) vs 선택 지표 (우) 비교 차트",
+                        height=500,
+                        hovermode="x unified"
+                    )
+                    fig_macro.update_yaxes(title_text="S&P 500 지수", secondary_y=False)
+                    fig_macro.update_yaxes(title_text="기타 지표 값", secondary_y=True)
+                
+                st.plotly_chart(fig_macro, use_container_width=True)
+            else:
+                st.warning("하나 이상의 지표를 선택해 주세요.")
+    else:
+        st.error("거시경제 데이터를 불러오는 데 실패했습니다.")
 
-except Exception as e:
-    st.error(f"데이터를 불러오는 중 오류가 발생했습니다: {e}")
+# =========================================================
+# TAB 3: 최근 고점 TOP 10 밸류에이션 & 실적발표 시점 표시
+# =========================================================
+with tab3:
+    st.subheader("🏆 최근 주가 고점 TOP 10 기업 밸류에이션 & 실적발표 분석")
+    st.info("💡 종목별 주가 추이와 함께 **기업 실적발표 시점(수직 점선)**을 차트에 시각적으로 표시합니다.")
+    
+    col_t1, col_t2 = st.columns([1, 2])
+    
+    with col_t1:
+        selected_top10_label = st.selectbox("분석 대상 TOP 10 종목 선택", list(TOP10_TICKERS.keys()))
+        selected_top10_ticker = TOP10_TICKERS[selected_top10_label]
+        
+        top10_period = st.selectbox("조회 기간 선택", ["6mo", "1y", "2y"], index=1)
+        
+        # 실적 발표 옵션
+        show_earnings = st.checkbox("차트에 실적발표 시점 표시", value=True)
+        
+        # 밸류에이션 지표 간이 조회
+        st.markdown("---")
+        st.markdown(f"#### 📊 {selected_top10_label} 요약 지표")
+        try:
+            info = yf.Ticker(selected_top10_ticker).info
+            pe = info.get('trailingPE', 'N/A')
+            forward_pe = info.get('forwardPE', 'N/A')
+            ps = info.get('priceToSalesTrailing12Months', 'N/A')
+            pb = info.get('priceToBook', 'N/A')
+            
+            col_met1, col_met2 = st.columns(2)
+            col_met1.metric("Trailing PER", f"{pe:.2f}" if isinstance(pe, (int, float)) else pe)
+            col_met2.metric("Forward PER", f"{forward_pe:.2f}" if isinstance(forward_pe, (int, float)) else forward_pe)
+            col_met1.metric("PSR", f"{ps:.2f}" if isinstance(ps, (int, float)) else ps)
+            col_met2.metric("PBR", f"{pb:.2f}" if isinstance(pb, (int, float)) else pb)
+        except Exception:
+            st.caption("기초 밸류에이션 데이터 가져오기 실패")
+
+    with col_t2:
+        df_top = get_stock_data(selected_top10_ticker, top10_period, "1d")
+        
+        if df_top is not None and not df_top.empty:
+            fig_top = go.Figure()
+            
+            # 주가 선 차트
+            fig_top.add_trace(go.Scatter(
+                x=df_top.index,
+                y=df_top['Close'],
+                mode='lines',
+                name=f"{selected_top10_ticker} 종가",
+                line=dict(color='#2563EB', width=2)
+            ))
+            
+            # [반영사항 3] 기업 실적발표 시점 차트 표시
+            if show_earnings:
+                earnings_dates = get_earnings_dates(selected_top10_ticker)
+                
+                min_date = df_top.index.min().to_pydatetime().replace(tzinfo=None) if hasattr(df_top.index.min(), 'to_pydatetime') else df_top.index.min()
+                max_date = df_top.index.max().to_pydatetime().replace(tzinfo=None) if hasattr(df_top.index.max(), 'to_pydatetime') else df_top.index.max()
+                
+                count = 0
+                for ed in earnings_dates:
+                    ed_naive = ed.replace(tzinfo=None) if hasattr(ed, 'replace') else ed
+                    # 조회 기간 내에 존재하는 실적발표일만 표시
+                    if min_date <= ed_naive <= max_date + timedelta(days=30):
+                        fig_top.add_vline(
+                            x=ed_naive,
+                            line_width=1.5,
+                            line_dash="dash",
+                            line_color="crimson"
+                        )
+                        fig_top.add_annotation(
+                            x=ed_naive,
+                            y=df_top['Close'].max() * 0.98,
+                            text="📢 실적발표",
+                            showarrow=True,
+                            arrowhead=1,
+                            arrowcolor="crimson",
+                            ax=0,
+                            ay=-25,
+                            font=dict(size=10, color="crimson")
+                        )
+                        count += 1
+                
+                if count > 0:
+                    st.caption(f"📌 차트에 {count}개의 실적발표 시점(붉은 점선)이 표시되었습니다.")
+                else:
+                    st.caption("ℹ️ 해당 기간 내에 확인된 실적발표 기록이 없습니다.")
+
+            fig_top.update_layout(
+                title=f"{selected_top10_label} 주가 추이 및 실적발표 이벤트 시점",
+                xaxis_title="날짜",
+                yaxis_title="주가 ($)",
+                height=520,
+                hovermode="x unified"
+            )
+            
+            st.plotly_chart(fig_top, use_container_width=True)
+        else:
+            st.error("종목 데이터를 가져올 수 없습니다.")
+```eof
