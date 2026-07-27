@@ -89,7 +89,7 @@ def get_earnings_dates(ticker):
         pass
     return []
 
-# TOP 10 관심 종목 리스트 (주가 고점 근처 대표 종목)
+# TOP 10 관심 종목 리스트
 TOP10_TICKERS = {
     "엔비디아 (NVDA)": "NVDA",
     "애플 (AAPL)": "AAPL",
@@ -113,7 +113,7 @@ tab1, tab2, tab3 = st.tabs([
 ])
 
 # =========================================================
-# TAB 1: 기본 차트 (일/주/월 선택 기능 반영)
+# TAB 1: 기본 차트 (일/주/월 선택 기능)
 # =========================================================
 with tab1:
     st.subheader("📌 개별 종목 주가 차트")
@@ -124,7 +124,6 @@ with tab1:
         symbol = st.text_input("티커(Ticker) 입력", value="NVDA", help="예: NVDA, AAPL, TSLA, 005930.KS(삼성전자)").upper()
     
     with col_input2:
-        # [반영사항 1] 일봉 / 주봉 / 월봉 선택 옵션
         timeframe = st.selectbox(
             "주기 선택 (봉 차트)", 
             options=["일봉 (Daily)", "주봉 (Weekly)", "월봉 (Monthly)"],
@@ -132,7 +131,6 @@ with tab1:
         )
     
     with col_input3:
-        # 주기에 따른 조회 기간 매핑
         period_options = {
             "일봉 (Daily)": ["3mo", "6mo", "1y", "2y", "5y"],
             "주봉 (Weekly)": ["1y", "2y", "5y", "10y", "max"],
@@ -140,7 +138,6 @@ with tab1:
         }
         selected_period = st.selectbox("조회 기간", options=period_options[timeframe], index=2)
     
-    # yfinance 인터벌 매핑
     interval_map = {
         "일봉 (Daily)": "1d",
         "주봉 (Weekly)": "1wk",
@@ -150,11 +147,9 @@ with tab1:
     df_stock = get_stock_data(symbol, selected_period, interval_map[timeframe])
     
     if df_stock is not None and not df_stock.empty:
-        # 이동평균선 계산
         df_stock['MA20'] = df_stock['Close'].rolling(window=20).mean()
         df_stock['MA60'] = df_stock['Close'].rolling(window=60).mean()
         
-        # Plotly 서브플롯 (캔들스틱 + 거래량)
         fig = make_subplots(
             rows=2, cols=1, 
             shared_xaxes=True, 
@@ -163,7 +158,6 @@ with tab1:
             subplot_titles=(f"{symbol} {timeframe} 주가 추이", "거래량")
         )
         
-        # 캔들스틱 차트
         fig.add_trace(go.Candlestick(
             x=df_stock.index,
             open=df_stock['Open'],
@@ -173,11 +167,9 @@ with tab1:
             name="OHLC"
         ), row=1, col=1)
         
-        # 이동평균선
         fig.add_trace(go.Scatter(x=df_stock.index, y=df_stock['MA20'], mode='lines', name='20선', line=dict(color='orange', width=1.5)), row=1, col=1)
         fig.add_trace(go.Scatter(x=df_stock.index, y=df_stock['MA60'], mode='lines', name='60선', line=dict(color='purple', width=1.5)), row=1, col=1)
         
-        # 거래량 차트
         colors = ['red' if row['Open'] - row['Close'] >= 0 else 'green' for _, row in df_stock.iterrows()]
         fig.add_trace(go.Bar(
             x=df_stock.index,
@@ -198,7 +190,7 @@ with tab1:
         st.error(f"'{symbol}' 종목 데이터를 불러올 수 없습니다. 티커명을 확인해 주세요.")
 
 # =========================================================
-# TAB 2: 거시경제 상세 차트 (S&P 500 그래프 추가 반영)
+# TAB 2: 거시경제 상세 차트 (S&P 500 포함)
 # =========================================================
 with tab2:
     st.subheader("🌐 주요 거시경제 지표 & S&P 500 비교 분석")
@@ -229,10 +221,8 @@ with tab2:
                 fig_macro = go.Figure()
                 
                 if chart_type == "상대 수익률 추이 (기준점=100)":
-                    # 첫 번째 유효값을 100으로 정규화
                     for col in selected_indicators:
                         norm_series = (df_macro[col] / df_macro[col].iloc[0]) * 100
-                        # S&P 500 강조 표시
                         width = 3 if col == "S&P 500" else 1.5
                         fig_macro.add_trace(go.Scatter(
                             x=df_macro.index, 
@@ -248,19 +238,16 @@ with tab2:
                         hovermode="x unified"
                     )
                 else:
-                    # 이중 축 차트 (S&P 500 vs 선택 지표 1개)
                     primary_target = "S&P 500"
                     secondary_target = [c for c in selected_indicators if c != primary_target]
                     
                     fig_macro = make_subplots(specs=[[{"secondary_y": True}]])
                     
-                    # 좌측 축: S&P 500
                     fig_macro.add_trace(
                         go.Scatter(x=df_macro.index, y=df_macro[primary_target], name=primary_target, line=dict(color='blue', width=2.5)),
                         secondary_y=False
                     )
                     
-                    # 우측 축: 나머지 지표들
                     colors = ['red', 'green', 'orange', 'purple', 'brown']
                     for idx, sec in enumerate(secondary_target):
                         fig_macro.add_trace(
@@ -283,7 +270,7 @@ with tab2:
         st.error("거시경제 데이터를 불러오는 데 실패했습니다.")
 
 # =========================================================
-# TAB 3: 최근 고점 TOP 10 밸류에이션 & 실적발표 시점 표시
+# TAB 3: 최근 고점 TOP 10 밸류에이션 & 실적발표 시점
 # =========================================================
 with tab3:
     st.subheader("🏆 최근 주가 고점 TOP 10 기업 밸류에이션 & 실적발표 분석")
@@ -297,10 +284,8 @@ with tab3:
         
         top10_period = st.selectbox("조회 기간 선택", ["6mo", "1y", "2y"], index=1)
         
-        # 실적 발표 옵션
         show_earnings = st.checkbox("차트에 실적발표 시점 표시", value=True)
         
-        # 밸류에이션 지표 간이 조회
         st.markdown("---")
         st.markdown(f"#### 📊 {selected_top10_label} 요약 지표")
         try:
@@ -324,7 +309,6 @@ with tab3:
         if df_top is not None and not df_top.empty:
             fig_top = go.Figure()
             
-            # 주가 선 차트
             fig_top.add_trace(go.Scatter(
                 x=df_top.index,
                 y=df_top['Close'],
@@ -333,7 +317,6 @@ with tab3:
                 line=dict(color='#2563EB', width=2)
             ))
             
-            # [반영사항 3] 기업 실적발표 시점 차트 표시
             if show_earnings:
                 earnings_dates = get_earnings_dates(selected_top10_ticker)
                 
@@ -343,7 +326,6 @@ with tab3:
                 count = 0
                 for ed in earnings_dates:
                     ed_naive = ed.replace(tzinfo=None) if hasattr(ed, 'replace') else ed
-                    # 조회 기간 내에 존재하는 실적발표일만 표시
                     if min_date <= ed_naive <= max_date + timedelta(days=30):
                         fig_top.add_vline(
                             x=ed_naive,
@@ -380,4 +362,3 @@ with tab3:
             st.plotly_chart(fig_top, use_container_width=True)
         else:
             st.error("종목 데이터를 가져올 수 없습니다.")
-```eof
